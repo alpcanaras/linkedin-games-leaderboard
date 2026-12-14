@@ -325,3 +325,30 @@ class NotFinalWarningTests(unittest.TestCase):
         mark_synced(con, datetime(2026,10,22,7,1,tzinfo=timezone.utc))                      # 00:01 PDT Thu
         self.assertEqual(not_final_warning(con, cfg, date(2026,10,21)), "")
         self.assertEqual(not_final_warning(con, cfg, date(2026,10,18)), "")                 # before the season
+
+class SaveReportFileTests(unittest.TestCase):
+    def setUp(self):
+        from league import save_report_file
+        self.save = save_report_file
+        self.t = tempfile.TemporaryDirectory()
+        self.con = open_db(Path(self.t.name)/"test.db")
+        self.f = Path(self.t.name)/"league.txt"
+    def tearDown(self):
+        self.con.close()
+        self.t.cleanup()
+    def test_writes_only_on_change(self):
+        self.assertTrue(self.save(self.con, self.f, "one\n"))
+        self.assertFalse(self.save(self.con, self.f, "one\n"))
+        self.assertTrue(self.save(self.con, self.f, "two\n"))
+        self.assertEqual(self.f.read_text(encoding="utf-8"), "two\n")
+        self.assertEqual([p.name for p in Path(self.t.name).iterdir() if p.suffix == ".tmp"], [])
+    def test_replaces_a_file_it_cannot_read(self):
+        # An iCloud file offloaded to the cloud cannot be read by the background job.
+        self.f.write_text("old\n", encoding="utf-8"); self.f.chmod(0)
+        self.assertTrue(self.save(self.con, self.f, "new\n"))
+        self.f.chmod(0o644)
+        self.assertEqual(self.f.read_text(encoding="utf-8"), "new\n")
+    def test_rewrites_a_deleted_file(self):
+        self.save(self.con, self.f, "one\n"); self.f.unlink()
+        self.assertTrue(self.save(self.con, self.f, "one\n"))
+        self.assertTrue(self.f.exists())

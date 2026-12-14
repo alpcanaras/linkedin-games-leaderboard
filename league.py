@@ -631,6 +631,24 @@ def chat_url(cfg):
     """Web link to the league's LinkedIn conversation; override with "chat_url" in leagues.json."""
     return cfg.get("chat_url") or f"https://www.linkedin.com/messaging/thread/{cfg['conversation_id']}/"
 
+def save_report_file(con, f, content):
+    """Write f only when its content changed: every new iCloud version can land on the phone as a
+    not-yet-downloaded placeholder that Shortcuts cannot open. The last written content is compared
+    by a hash kept in the league's database, never by reading f: iCloud may have offloaded f
+    ("dataless"), and reading it from the background job then fails with "Resource deadlock
+    avoided" (that stopped every save from 13 Nov to 14 Dec 2026). The new text goes to a temporary
+    file first and replaces f in one step, so the old file is never opened either."""
+    key = f"saved_sha256:{f.name}"
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    row = con.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
+    if f.exists() and row is not None and row[0] == digest:
+        return False
+    tmp = f.with_name(f".{f.name}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, f)
+    con.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)", (key, digest)); con.commit()
+    return True
+
 MAIL_FILE = Path.home() / ".games-league-mail.json"
 
 def send_email(subject, body):
@@ -866,10 +884,7 @@ def main():
                 if args.live:
                     files.append((out/f"{name} live.txt",live_report_text(lcon,lcfg)+"\n"))
                 for f,content in files:
-                    # Rewrite only on change: every new iCloud version can land on the phone as a
-                    # not-yet-downloaded placeholder that Shortcuts cannot open.
-                    if not f.exists() or f.read_text(encoding="utf-8")!=content:
-                        f.write_text(content,encoding="utf-8")
+                    save_report_file(lcon,f,content)
             print(f"Saved to {out}")
         if args.email:
             if all(day<date.fromisoformat(lcfg["start_date"]) for lcfg,_ in leagues):
