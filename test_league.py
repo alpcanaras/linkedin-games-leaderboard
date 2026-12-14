@@ -311,6 +311,31 @@ class LeagueGamesTests(unittest.TestCase):
             league.sync_leagues(leagues, "token")
         self.assertEqual(feed.call_count, 2)   # one per sync, shared by both leagues
         self.assertEqual(snap.call_count, 1)   # the second sync is within the week
+    def test_long_break_never_asks_for_changelog_older_than_linkedin_keeps(self):
+        from league import changelog_start, changelog_gap
+        now = datetime(2026,12,14,12,tzinfo=timezone.utc)
+        november = int(datetime(2026,11,10,tzinfo=timezone.utc).timestamp()*1000)
+        start = changelog_start(november, now)
+        self.assertGreater(start, november)
+        self.assertLessEqual(now.timestamp()*1000 - start, 28*86400*1000)
+        self.assertTrue(changelog_gap(november, now))
+        recent = int(datetime(2026,12,13,tzinfo=timezone.utc).timestamp()*1000)
+        self.assertEqual(changelog_start(recent, now), recent)
+        self.assertFalse(changelog_gap(recent, now))
+        self.assertFalse(changelog_gap(0, now))
+    def test_after_a_long_break_the_snapshot_fills_the_gap_at_once(self):
+        from unittest import mock
+        import league
+        con = open_db(Path(self.t.name)/"z.db"); self.addCleanup(con.close)
+        leagues = [(dict(self.cfg, league_key="z"), con)]
+        old = int(datetime(2026,11,1,tzinfo=timezone.utc).timestamp()*1000)
+        con.execute("INSERT INTO metadata(key,value) VALUES('changelog_cursor',?)", (str(old),))
+        con.execute("INSERT INTO metadata(key,value) VALUES('last_snapshot',?)", (datetime.now(timezone.utc).isoformat(),))
+        con.commit()
+        with mock.patch.object(league, "api_changelog_events", return_value=iter([])), \
+             mock.patch.object(league, "api_snapshot_pages", return_value=iter([])) as snap:
+            league.sync_leagues(leagues, "token")
+        self.assertEqual(snap.call_count, 1)   # not due weekly, but the changelog lost messages
 
 class NotFinalWarningTests(unittest.TestCase):
     def test_warning_until_a_sync_after_the_reset(self):

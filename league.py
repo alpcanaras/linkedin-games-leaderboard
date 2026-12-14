@@ -238,8 +238,21 @@ def api_snapshot_pages(token):
 
 THREAD_PREFIX = "urn:li:messagingThread:"
 
+CHANGELOG_DAYS = 28
+
+def changelog_start(cursor_ms, now=None):
+    """Inclusive startTime for the changelog: the saved cursor, but never older than LinkedIn keeps.
+    After a break of more than 28 days the old cursor would be refused, and the sync would stay stuck."""
+    oldest = int(((now or datetime.now(timezone.utc)) - timedelta(days=CHANGELOG_DAYS - 1)).timestamp() * 1000)
+    return max(cursor_ms or 0, oldest)
+
+def changelog_gap(cursor_ms, now=None):
+    """True when messages may have fallen out of the changelog since the last sync (catch up from the snapshot)."""
+    return bool(cursor_ms) and changelog_start(cursor_ms, now) > cursor_ms
+
 def api_changelog_events(token, start_ms=None):
     """Member Changelog events (last 28 days, near-live), oldest first. start_ms is inclusive."""
+    start_ms = changelog_start(start_ms)
     headers = {"Authorization": f"Bearer {token}", "Linkedin-Version": "202312", "Content-Type": "application/json"}
     seen = set()
     for _ in range(1000):
@@ -373,6 +386,8 @@ def sync_leagues(leagues, token, snapshot_hours=168):
             row = con.execute("SELECT value FROM metadata WHERE key='changelog_cursor'").fetchone()
         cursors.append(int(row[0]) if row else 0)
     stats = {}
+    # After a long break the changelog no longer has every message: fetch the snapshot now to fill the gap.
+    gap = any(changelog_gap(c) for c in cursors)
     events = list(api_changelog_events(token, min(cursors) or None))
     for cfg, con in leagues:
         stats[cfg["league_key"]] = {"changelog": ingest_changelog(con, cfg, events)}
@@ -382,7 +397,7 @@ def sync_leagues(leagues, token, snapshot_hours=168):
         with DB_LOCK:
             row = con.execute("SELECT value FROM metadata WHERE key='last_snapshot'").fetchone()
         return row is None or now - datetime.fromisoformat(row[0]) >= timedelta(hours=snapshot_hours)
-    if snapshot_hours and any(snapshot_due(con) for _, con in leagues):
+    if snapshot_hours and (gap or any(snapshot_due(con) for _, con in leagues)):
         # Record the attempt first: a failed download (e.g. HTTP 429) also waits snapshot_hours.
         for _, con in leagues:
             with DB_LOCK:
